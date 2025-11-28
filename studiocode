@@ -1,0 +1,583 @@
+import React, { useState, useEffect } from 'react';
+import { Shield, Clock, CheckCircle, XCircle, Key, RefreshCw, Lock, Unlock, User, Wifi, WifiOff } from 'lucide-react';
+
+const OTPDashboard = () => {
+  const [currentView, setCurrentView] = useState('keypad');
+  const [otpInput, setOtpInput] = useState('');
+  const [otpHistory, setOtpHistory] = useState([]);
+  const [currentOTP, setCurrentOTP] = useState(null);
+  const [message, setMessage] = useState({ text: '', type: '' });
+  const [currentTime, setCurrentTime] = useState(new Date());
+  const [espIP, setEspIP] = useState('192.168.1.100'); // Default ESP IP
+  const [espConnected, setEspConnected] = useState(false);
+  const [stats, setStats] = useState({
+    totalGenerated: 0,
+    successfulAccess: 0,
+    failedAttempts: 0,
+    currentStatus: 'locked'
+  });
+
+  // Update current time every second
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setCurrentTime(new Date());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Check ESP connection periodically
+  useEffect(() => {
+    checkESPConnection();
+    const interval = setInterval(checkESPConnection, 5000);
+    return () => clearInterval(interval);
+  }, [espIP]);
+
+  // Fetch OTP from ESP periodically
+  useEffect(() => {
+    if (espConnected) {
+      fetchOTPFromESP();
+      const interval = setInterval(fetchOTPFromESP, 10000); // Check every 10 seconds
+      return () => clearInterval(interval);
+    }
+  }, [espConnected, espIP]);
+
+  const formatTimestamp = (date) => {
+    const day = String(date.getDate()).padStart(2, '0');
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const year = date.getFullYear();
+    const hours = String(date.getHours()).padStart(2, '0');
+    const minutes = String(date.getMinutes()).padStart(2, '0');
+    const seconds = String(date.getSeconds()).padStart(2, '0');
+    return `${day}/${month}/${year} ${hours}:${minutes}:${seconds}`;
+  };
+
+  // Check if ESP is reachable
+  const checkESPConnection = async () => {
+    try {
+      const response = await fetch(`http://${espIP}/status`, {
+        method: 'GET',
+        timeout: 3000
+      });
+      if (response.ok) {
+        setEspConnected(true);
+      } else {
+        setEspConnected(false);
+      }
+    } catch (error) {
+      setEspConnected(false);
+    }
+  };
+
+  // Fetch current OTP from ESP
+  const fetchOTPFromESP = async () => {
+    try {
+      const response = await fetch(`http://${espIP}/get-otp`);
+      if (response.ok) {
+        const data = await response.json();
+        if (data.otp && data.otp !== currentOTP?.otp) {
+          const newOTP = {
+            id: Date.now(),
+            otp: data.otp,
+            generated: formatTimestamp(new Date()),
+            status: 'active',
+            verifiedAt: '-',
+            expiresAt: data.expiresAt || 'N/A',
+            verifiedBy: '-'
+          };
+          setCurrentOTP(newOTP);
+          setOtpHistory([newOTP, ...otpHistory]);
+        }
+      }
+    } catch (error) {
+      console.error('Failed to fetch OTP from ESP:', error);
+    }
+  };
+
+  // Generate new OTP on ESP
+  const generateOTPOnESP = async () => {
+    try {
+      const response = await fetch(`http://${espIP}/generate-otp`, {
+        method: 'POST'
+      });
+      if (response.ok) {
+        const data = await response.json();
+        const newOTP = {
+          id: Date.now(),
+          otp: data.otp,
+          generated: formatTimestamp(new Date()),
+          status: 'active',
+          verifiedAt: '-',
+          expiresAt: data.expiresAt || 'N/A',
+          verifiedBy: '-'
+        };
+        setCurrentOTP(newOTP);
+        setOtpHistory([newOTP, ...otpHistory]);
+        setMessage({ text: '✓ New OTP generated on ESP!', type: 'success' });
+      }
+    } catch (error) {
+      setMessage({ text: '✗ Failed to generate OTP on ESP', type: 'error' });
+    }
+  };
+
+  // Send verification to ESP
+  const sendVerificationToESP = async (otp, success) => {
+    try {
+      await fetch(`http://${espIP}/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          otp: otp,
+          success: success,
+          timestamp: formatTimestamp(new Date())
+        })
+      });
+    } catch (error) {
+      console.error('Failed to send verification to ESP:', error);
+    }
+  };
+
+  // Unlock door via ESP
+  const unlockDoor = async () => {
+    try {
+      await fetch(`http://${espIP}/unlock`, {
+        method: 'POST'
+      });
+    } catch (error) {
+      console.error('Failed to unlock door:', error);
+    }
+  };
+
+  useEffect(() => {
+    const verified = otpHistory.filter(otp => otp.status === 'verified').length;
+    const failed = otpHistory.filter(otp => otp.status === 'failed').length;
+    const generated = otpHistory.filter(otp => otp.generated !== '-').length;
+    
+    setStats(prev => ({
+      ...prev,
+      totalGenerated: generated,
+      successfulAccess: verified,
+      failedAttempts: failed
+    }));
+  }, [otpHistory]);
+
+  const handleKeyPress = (key) => {
+    if (key === 'clear') {
+      setOtpInput('');
+      setMessage({ text: '', type: '' });
+    } else if (key === 'delete') {
+      setOtpInput(otpInput.slice(0, -1));
+    } else if (otpInput.length < 6) {
+      setOtpInput(otpInput + key);
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (otpInput.length !== 6) {
+      setMessage({ text: 'Please enter 6 characters!', type: 'error' });
+      return;
+    }
+
+    const verificationTime = new Date();
+    const timestamp = formatTimestamp(verificationTime);
+
+    if (currentOTP && otpInput.toUpperCase() === currentOTP.otp) {
+      const updatedHistory = otpHistory.map(otp => 
+        otp.id === currentOTP.id 
+          ? { 
+              ...otp, 
+              status: 'verified', 
+              verifiedAt: timestamp,
+              verifiedBy: 'Web User',
+              verificationSuccess: true
+            }
+          : otp
+      );
+      
+      setOtpHistory(updatedHistory);
+      setStats(prev => ({ ...prev, currentStatus: 'unlocked' }));
+      setCurrentOTP(null);
+
+      // Send success to ESP and unlock
+      await sendVerificationToESP(otpInput.toUpperCase(), true);
+      await unlockDoor();
+
+      setMessage({ 
+        text: `✓ OTP Verified! Door Unlocking... (${timestamp})`, 
+        type: 'success' 
+      });
+      setOtpInput('');
+      
+      setTimeout(() => {
+        setStats(prev => ({ ...prev, currentStatus: 'locked' }));
+      }, 5000);
+
+      setTimeout(() => {
+        setCurrentView('dashboard');
+      }, 2000);
+      
+    } else {
+      const failedEntry = {
+        id: Date.now(),
+        otp: otpInput.toUpperCase(),
+        generated: '-',
+        status: 'failed',
+        verifiedAt: timestamp,
+        expiresAt: '-',
+        verifiedBy: 'Web User',
+        verificationSuccess: false
+      };
+      
+      setOtpHistory([failedEntry, ...otpHistory]);
+      
+      // Send failure to ESP
+      await sendVerificationToESP(otpInput.toUpperCase(), false);
+      
+      setMessage({ 
+        text: `✗ Invalid OTP! Access Denied (${timestamp})`, 
+        type: 'error' 
+      });
+      setOtpInput('');
+    }
+  };
+
+  const KeypadButton = ({ value, label, color = 'blue' }) => {
+    const bgColor = color === 'red' 
+      ? 'bg-gradient-to-br from-red-500 to-red-600 hover:from-red-600 hover:to-red-700' 
+      : 'bg-gradient-to-br from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700';
+    
+    return (
+      <button
+        onClick={() => handleKeyPress(value)}
+        className={`${bgColor} text-white text-2xl font-bold rounded-xl shadow-lg hover:shadow-xl transform hover:scale-105 active:scale-95 transition-all duration-150 aspect-square flex items-center justify-center border-2 border-white/30`}
+      >
+        {label || value}
+      </button>
+    );
+  };
+
+  const getStatusColor = (status) => {
+    switch(status) {
+      case 'active': return 'bg-amber-100 text-amber-800 border-amber-300';
+      case 'verified': return 'bg-green-100 text-green-800 border-green-300';
+      case 'expired': return 'bg-gray-100 text-gray-800 border-gray-300';
+      case 'failed': return 'bg-red-100 text-red-800 border-red-300';
+      default: return 'bg-gray-100 text-gray-800 border-gray-300';
+    }
+  };
+
+  const getStatusIcon = (status) => {
+    switch(status) {
+      case 'active': return <Clock className="w-4 h-4" />;
+      case 'verified': return <CheckCircle className="w-4 h-4" />;
+      case 'expired': return <XCircle className="w-4 h-4" />;
+      case 'failed': return <XCircle className="w-4 h-4" />;
+      default: return <Key className="w-4 h-4" />;
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-4">
+      <div className="max-w-7xl mx-auto">
+        {/* ESP Connection Status Bar */}
+        <div className={`mb-6 p-4 rounded-xl flex items-center justify-between ${
+          espConnected ? 'bg-green-500/20 border-2 border-green-500' : 'bg-red-500/20 border-2 border-red-500'
+        }`}>
+          <div className="flex items-center gap-3">
+            {espConnected ? <Wifi className="w-6 h-6 text-green-400" /> : <WifiOff className="w-6 h-6 text-red-400" />}
+            <div>
+              <p className={`font-bold ${espConnected ? 'text-green-300' : 'text-red-300'}`}>
+                {espConnected ? '● ESP Connected' : '● ESP Disconnected'}
+              </p>
+              <p className="text-sm text-slate-300">IP: {espIP}</p>
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={espIP}
+              onChange={(e) => setEspIP(e.target.value)}
+              placeholder="ESP IP Address"
+              className="px-4 py-2 rounded-lg bg-slate-700 text-white border border-slate-600 focus:outline-none focus:border-blue-500"
+            />
+            <button
+              onClick={checkESPConnection}
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold flex items-center gap-2"
+            >
+              <RefreshCw className="w-4 h-4" />
+              Test
+            </button>
+          </div>
+        </div>
+
+        {/* Navigation Tabs */}
+        <div className="flex gap-4 mb-6">
+          <button
+            onClick={() => setCurrentView('keypad')}
+            className={`flex-1 py-4 px-6 rounded-xl font-bold text-lg transition-all ${
+              currentView === 'keypad'
+                ? 'bg-gradient-to-r from-blue-600 to-cyan-600 text-white shadow-lg'
+                : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+            }`}
+          >
+            🔐 OTP Entry
+          </button>
+          <button
+            onClick={() => setCurrentView('dashboard')}
+            className={`flex-1 py-4 px-6 rounded-xl font-bold text-lg transition-all ${
+              currentView === 'dashboard'
+                ? 'bg-gradient-to-r from-blue-600 to-cyan-600 text-white shadow-lg'
+                : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+            }`}
+          >
+            📊 Dashboard
+          </button>
+        </div>
+
+        {currentView === 'keypad' ? (
+          <div className="max-w-2xl mx-auto">
+            <div className="bg-gradient-to-r from-blue-600 to-cyan-600 rounded-2xl shadow-2xl p-8 mb-8">
+              <div className="flex items-center justify-center gap-4 mb-4">
+                <div className="bg-white/20 backdrop-blur-sm p-4 rounded-xl">
+                  <Shield className="w-10 h-10 text-white" />
+                </div>
+                <div>
+                  <h1 className="text-3xl font-bold text-white">Smart Lock Access</h1>
+                  <div className="flex items-center justify-center gap-2 text-blue-100 mt-2">
+                    <Clock className="w-4 h-4" />
+                    <span className="font-mono text-lg">{formatTimestamp(currentTime)}</span>
+                  </div>
+                </div>
+              </div>
+              <p className="text-center text-blue-100">Enter your 6-character OTP to unlock</p>
+            </div>
+
+            <div className="bg-white rounded-2xl shadow-2xl p-8 mb-6">
+              <div className="text-center mb-6">
+                <p className="text-gray-600 font-medium mb-3">Enter OTP Code</p>
+                <div className="bg-slate-100 rounded-xl p-6 mb-4">
+                  <div className="flex justify-center gap-2">
+                    {[0, 1, 2, 3, 4, 5].map((i) => (
+                      <div
+                        key={i}
+                        className="w-12 h-16 bg-white rounded-lg border-2 border-slate-300 flex items-center justify-center text-2xl font-bold text-slate-800 shadow-inner"
+                      >
+                        {otpInput[i] || ''}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                {message.text && (
+                  <div className={`p-4 rounded-xl font-semibold ${
+                    message.type === 'success' 
+                      ? 'bg-green-100 text-green-800 border-2 border-green-300' 
+                      : 'bg-red-100 text-red-800 border-2 border-red-300'
+                  }`}>
+                    {message.text}
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-4 gap-4 mb-6">
+                <KeypadButton value="1" />
+                <KeypadButton value="2" />
+                <KeypadButton value="3" />
+                <KeypadButton value="A" color="red" />
+                
+                <KeypadButton value="4" />
+                <KeypadButton value="5" />
+                <KeypadButton value="6" />
+                <KeypadButton value="B" color="red" />
+                
+                <KeypadButton value="7" />
+                <KeypadButton value="8" />
+                <KeypadButton value="9" />
+                <KeypadButton value="C" color="red" />
+                
+                <KeypadButton value="clear" label="*" color="red" />
+                <KeypadButton value="0" />
+                <KeypadButton value="delete" label="#" color="red" />
+                <KeypadButton value="D" color="red" />
+              </div>
+
+              <button
+                onClick={handleSubmit}
+                disabled={!espConnected}
+                className={`w-full py-4 rounded-xl font-bold text-xl shadow-lg hover:shadow-xl transform hover:scale-105 active:scale-95 transition-all duration-150 ${
+                  espConnected 
+                    ? 'bg-gradient-to-r from-green-500 to-emerald-600 hover:from-green-600 hover:to-emerald-700 text-white'
+                    : 'bg-gray-400 text-gray-200 cursor-not-allowed'
+                }`}
+              >
+                🔓 VERIFY & UNLOCK
+              </button>
+
+              <div className="mt-4 text-center text-sm text-gray-500">
+                * = Clear | # = Delete
+              </div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="bg-gradient-to-r from-purple-600 to-pink-600 rounded-2xl shadow-2xl p-6 mb-8">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <Clock className="w-8 h-8 text-white" />
+                  <div>
+                    <p className="text-purple-100 text-sm mb-1">Current System Time</p>
+                    <p className="text-white text-3xl font-bold font-mono">{formatTimestamp(currentTime)}</p>
+                  </div>
+                </div>
+                <button
+                  onClick={generateOTPOnESP}
+                  disabled={!espConnected}
+                  className={`px-6 py-3 rounded-xl font-bold flex items-center gap-2 ${
+                    espConnected
+                      ? 'bg-white text-purple-600 hover:bg-purple-50'
+                      : 'bg-gray-400 text-gray-200 cursor-not-allowed'
+                  }`}
+                >
+                  <RefreshCw className="w-5 h-5" />
+                  Generate New OTP
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+              <div className="bg-white rounded-xl shadow-lg p-6 border-l-4 border-blue-500">
+                <div className="flex items-center justify-between mb-2">
+                  <p className="text-gray-600 font-medium">Total Generated</p>
+                  <Key className="w-8 h-8 text-blue-500" />
+                </div>
+                <p className="text-3xl font-bold text-gray-900">{stats.totalGenerated}</p>
+              </div>
+
+              <div className="bg-white rounded-xl shadow-lg p-6 border-l-4 border-green-500">
+                <div className="flex items-center justify-between mb-2">
+                  <p className="text-gray-600 font-medium">Verified Access</p>
+                  <CheckCircle className="w-8 h-8 text-green-500" />
+                </div>
+                <p className="text-3xl font-bold text-gray-900">{stats.successfulAccess}</p>
+              </div>
+
+              <div className="bg-white rounded-xl shadow-lg p-6 border-l-4 border-red-500">
+                <div className="flex items-center justify-between mb-2">
+                  <p className="text-gray-600 font-medium">Failed Attempts</p>
+                  <XCircle className="w-8 h-8 text-red-500" />
+                </div>
+                <p className="text-3xl font-bold text-gray-900">{stats.failedAttempts}</p>
+              </div>
+
+              <div className="bg-white rounded-xl shadow-lg p-6 border-l-4 border-purple-500">
+                <div className="flex items-center justify-between mb-2">
+                  <p className="text-gray-600 font-medium">Lock Status</p>
+                  {stats.currentStatus === 'locked' ? 
+                    <Lock className="w-8 h-8 text-purple-500" /> : 
+                    <Unlock className="w-8 h-8 text-green-500" />
+                  }
+                </div>
+                <p className="text-3xl font-bold text-gray-900 capitalize">{stats.currentStatus}</p>
+              </div>
+            </div>
+
+            {currentOTP && currentOTP.status === 'active' && (
+              <div className="bg-gradient-to-r from-amber-500 to-orange-500 rounded-2xl shadow-2xl p-8 mb-8">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-amber-100 mb-2 font-medium">⚡ Currently Active OTP - Awaiting Verification</p>
+                    <h2 className="text-5xl font-bold text-white tracking-widest mb-4">{currentOTP.otp}</h2>
+                    <div className="flex items-center gap-6 text-amber-50">
+                      <div className="flex items-center gap-2">
+                        <Clock className="w-4 h-4" />
+                        <span>Generated: {currentOTP.generated}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <XCircle className="w-4 h-4" />
+                        <span>Expires: {currentOTP.expiresAt}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="bg-white/20 backdrop-blur-sm p-6 rounded-xl">
+                    <Key className="w-16 h-16 text-white" />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="bg-white rounded-2xl shadow-2xl overflow-hidden">
+              <div className="bg-gradient-to-r from-slate-800 to-slate-700 px-8 py-6">
+                <h2 className="text-2xl font-bold text-white flex items-center gap-3">
+                  <Clock className="w-6 h-6" />
+                  OTP Verification History & Activity Log
+                </h2>
+              </div>
+              
+              {otpHistory.length === 0 ? (
+                <div className="p-12 text-center">
+                  <Key className="w-16 h-16 text-gray-300 mx-auto mb-4" />
+                  <p className="text-gray-500 text-lg font-medium">No OTP history yet</p>
+                  <p className="text-gray-400 text-sm mt-2">OTP verification attempts will appear here</p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full">
+                    <thead className="bg-slate-50 border-b-2 border-slate-200">
+                      <tr>
+                        <th className="px-6 py-4 text-left text-sm font-semibold text-gray-700">OTP Code</th>
+                        <th className="px-6 py-4 text-left text-sm font-semibold text-gray-700">Generated At</th>
+                        <th className="px-6 py-4 text-left text-sm font-semibold text-gray-700">Verified At</th>
+                        <th className="px-6 py-4 text-left text-sm font-semibold text-gray-700">Verified By</th>
+                        <th className="px-6 py-4 text-left text-sm font-semibold text-gray-700">Expires At</th>
+                        <th className="px-6 py-4 text-left text-sm font-semibold text-gray-700">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {otpHistory.map((otp) => (
+                        <tr key={otp.id} className="hover:bg-slate-50 transition-colors">
+                          <td className="px-6 py-4">
+                            <span className="font-mono text-lg font-semibold text-gray-900">{otp.otp}</span>
+                          </td>
+                          <td className="px-6 py-4 text-gray-600 text-sm">{otp.generated}</td>
+                          <td className="px-6 py-4 text-sm">
+                            <span className={otp.status === 'verified' ? 'text-green-600 font-semibold' : 'text-gray-600'}>
+                              {otp.verifiedAt}
+                            </span>
+                          </td>
+                          <td className="px-6 py-4 text-gray-600 text-sm">
+                            {otp.verifiedBy !== '-' && (
+                              <span className="inline-flex items-center gap-1">
+                                <User className="w-3 h-3" />
+                                {otp.verifiedBy}
+                              </span>
+                            )}
+                            {otp.verifiedBy === '-' && '-'}
+                          </td>
+                          <td className="px-6 py-4 text-gray-600 text-sm">{otp.expiresAt}</td>
+                          <td className="px-6 py-4">
+                            <span className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-sm font-medium border ${getStatusColor(otp.status)}`}>
+                              {getStatusIcon(otp.status)}
+                              {otp.status.toUpperCase()}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        <div className="mt-8 bg-slate-800 rounded-xl p-6 text-center">
+          <p className="text-slate-400 text-sm">
+            🔒 ESP-Connected OTP Smart Lock System | Real-time ESP communication | All verifications logged
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default OTPDashboard;
